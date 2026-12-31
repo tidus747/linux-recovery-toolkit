@@ -126,6 +126,10 @@ Reports are written below `reports/`, which is deliberately excluded from Git.
 
 GPU diagnostics: [docs/gpu-audit.md](docs/gpu-audit.md).
 
+For a separate, read-only view of hardware temperatures and fan speeds, run
+`python3 scripts/audit-thermal.py`. See [thermal diagnostics](docs/thermal-audit.md)
+before considering an optional, supervised CPU load. The combined audit never starts a load.
+
 ## Backup usage
 
 Start with a dry run:
