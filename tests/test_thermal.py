@@ -1,5 +1,6 @@
 """Fixture-only tests for scripts/audit-thermal.py."""
 import contextlib
+import csv
 import importlib.util
 import io
 from pathlib import Path
@@ -86,3 +87,87 @@ class ThermalTests(unittest.TestCase):
         with patch.object(thermal, "phase", side_effect=[32, 54, 35]) as phase:
             thermal.main(["--load", "eight"])
             self.assertEqual([call.args[-1] for call in phase.call_args_list], [0, 8, 0])
+
+    def test_watch_is_passive_and_exclusive(self):
+        target = self.chip.parent / "watch.csv"
+        (self.chip / "pwm1").write_text("123")
+        (self.chip / "pwm1_enable").write_text("5")
+        (self.chip / "fan2_input").write_text("0")
+        with patch.object(thermal, "phase") as phase, patch.object(
+            thermal.time, "monotonic", side_effect=[0, 0, 0, 1]
+        ), patch.object(thermal.time, "sleep"):
+            thermal.main(["--watch", "1", "--csv", str(target)])
+            phase.assert_not_called()
+        with target.open() as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]["pwm1"], "123")
+        self.assertEqual(rows[1]["fan2"], "0")
+        self.assertEqual(rows[0]["Tdie"], "32.0")
+        self.assertNotIn("pwm1_enable", rows[0])
+        self.assertEqual(target.stat().st_mode & 0o077, 0)
+        before = target.read_bytes()
+        with self.assertRaises(FileExistsError):
+            thermal.main(["--watch", "1", "--csv", str(target)])
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_new_profile(self):
+        with patch.object(thermal, "phase", side_effect=[32, 54, 35]) as phase:
+            thermal.main(["--load", "four"])
+            calls = phase.call_args_list
+            self.assertEqual([c.args[2:] for c in calls], [(30, 0), (90, 4), (120, 0)])
+            self.assertTrue(all(c.kwargs["limit"] == 70 for c in calls))
+            self.assertTrue(all(c.kwargs["recorder"].guard for c in calls))
+
+    def test_duplicate_channels_and_safe_headers(self):
+        other = self.chip.parent / "hwmon1"
+        other.mkdir()
+        (other / "name").write_text("other")
+        for dev in [other, self.chip]:
+            (dev / "fan1_input").write_text("1100")
+        (other / "temp3_label").write_text("=unsafe")
+        (other / "temp3_input").write_text("44000")
+        channels = thermal.channels()
+        self.assertEqual(len(channels), 5)
+        self.assertEqual(channels["temp3"][1], 1000)
+        self.assertIn("hwmon1_fan1_input", channels)
+
+    def test_loss_of_previously_active_rpm(self):
+        fan = self.chip / "fan4_input"
+        fan.write_text("0")
+        rec = thermal.Recorder(thermal.channels(), guard=True)
+        rec.sample("Idle", 0)
+        fan.write_text("1400")
+        rec.sample("Idle", 1)
+        rec.summary()
+        fan.write_text("0")
+        with self.assertRaisesRegex(RuntimeError, "Lost RPM"):
+            rec.sample("Load-4", 0)
+
+    def test_temperature_and_sensor_loss(self):
+        rec = thermal.Recorder(thermal.channels(), guard=True)
+        self.sensor.write_text("70000")
+        with self.assertRaises(RuntimeError):
+            rec.sample("Load-4", 0, sensor=self.sensor, limit=70)
+        self.sensor.unlink()
+        with self.assertRaises(OSError):
+            rec.sample("Load-4", 1)
+
+    def test_csv_cli_requires_explicit_mode(self):
+        for args in (["--csv", "x"], ["--watch", "0"], ["--watch", "1", "--load", "four"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                thermal.main(args)
+
+    def test_csv_does_not_follow_symlink(self):
+        link = self.chip.parent / "capture"
+        link.symlink_to(self.sensor)
+        with self.assertRaises(FileExistsError):
+            with thermal.output_file(link):
+                self.fail("unexpected overwrite")
+        self.assertEqual(self.sensor.read_text(), "32000")
+
+    def test_idle_limit_before_workers(self):
+        self.sensor.write_text("50000")
+        with patch.dict(thermal.PROFILES, {"four": (("Idle", 0, 0), ("Load-4", 1, 4))}):
+            with self.assertRaisesRegex(RuntimeError, "Idle temperature"):
+                thermal.main(["--load", "four"])
