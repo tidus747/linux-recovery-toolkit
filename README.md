@@ -126,6 +126,21 @@ Reports are written below `reports/`, which is deliberately excluded from Git.
 
 GPU diagnostics: [docs/gpu-audit.md](docs/gpu-audit.md).
 
+### Thermal diagnostics
+
+Inspect temperatures, fan RPM and PWM values. The optional time series below
+observes existing activity for one minute without starting a CPU load.
+
+```bash
+python3 scripts/audit-thermal.py
+mkdir -p reports
+python3 scripts/audit-thermal.py --watch 60 --csv reports/thermal-idle.csv
+```
+
+See [thermal diagnostics](docs/thermal-audit.md) for CSV fields, fan monitoring
+and the optional supervised four-worker profile. The combined audit never starts
+a load.
+
 ## Backup usage
 
 Start with a dry run:
